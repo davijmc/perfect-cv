@@ -170,63 +170,127 @@ export async function testProviderConnection(
   }
 }
 
+export interface GeminiModelsResult {
+  models: string[];
+  source: 'api' | 'fallback';
+  error?: string;
+}
+
+const GEMINI_FALLBACK_MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash'];
+
+const GEMINI_PRIORITY_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3.5-flash',
+  'gemini-3.5-flash-lite',
+  'gemini-2.5-pro',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.0-flash',
+  'gemini-flash-latest',
+  'gemini-pro-latest',
+];
+
 /**
  * Consulta o endpoint ModelService.ListModels da API do Google Gemini
- * e retorna os modelos disponíveis que suportam o método generateContent.
+ * e retorna todos os modelos disponíveis que suportam o método generateContent,
+ * junto com a origem (API ou fallback) e eventual erro.
  */
-export async function listGeminiModelsFromApi(apiKey?: string): Promise<string[]> {
-  const fallback = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash'];
+export async function fetchGeminiModelsDetailed(apiKey?: string): Promise<GeminiModelsResult> {
   if (!apiKey || apiKey.trim().length === 0) {
-    return fallback;
+    return { models: GEMINI_FALLBACK_MODELS, source: 'fallback' };
   }
 
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${apiKey.trim()}`;
-    const res = await fetch(url);
-    if (!res.ok) {
-      return fallback;
-    }
+    const trimmedKey = apiKey.trim();
+    const rawModels: any[] = [];
+    let pageToken: string | undefined;
+    let pageCount = 0;
 
-    const data = await res.json();
-    if (!data.models || !Array.isArray(data.models)) {
-      return fallback;
-    }
-
-    // Filtra modelos disponíveis que suportam generateContent e são focados em texto/geração de currículo
-    const supported = data.models
-      .filter((m: any) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
-      .map((m: any) => m.name.replace(/^models\//, ''))
-      .filter((name: string) => {
-        const id = name.toLowerCase();
-        if (
-          id.includes('embedding') ||
-          id.includes('aqa') ||
-          id.includes('tts') ||
-          id.includes('image') ||
-          id.includes('banana') ||
-          id.includes('lyria') ||
-          id.includes('clip') ||
-          id.includes('robotics') ||
-          id.includes('computer-use') ||
-          id.includes('transcribe') ||
-          id.includes('customtools') ||
-          id.includes('2.5-')
-        ) {
-          return false;
-        }
-        return true;
+    do {
+      const params = new URLSearchParams({
+        pageSize: '100',
+        key: trimmedKey,
       });
+      if (pageToken) {
+        params.set('pageToken', pageToken);
+      }
 
-    // Pega os 3 mais relevantes (dando preferência aos modelos estáveis e velozes)
-    const priority = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-flash-latest'];
-    const matched = priority.filter((p) => supported.includes(p));
-    const others = supported.filter((s: string) => !matched.includes(s));
+      const url = `https://generativelanguage.googleapis.com/v1beta/models?${params.toString()}`;
+      const res = await fetch(url);
+      if (!res.ok) {
+        let errorMsg = `HTTP ${res.status}`;
+        try {
+          const errData = await res.json();
+          if (errData?.error?.message) {
+            errorMsg = errData.error.message;
+          }
+        } catch {
+          // ignore JSON parse errors
+        }
+        return {
+          models: GEMINI_FALLBACK_MODELS,
+          source: 'fallback',
+          error: errorMsg,
+        };
+      }
 
-    const finalTop3 = [...matched, ...others].slice(0, 3);
-    return finalTop3.length > 0 ? finalTop3 : fallback;
-  } catch (error) {
+      const data = await res.json();
+      if (Array.isArray(data.models)) {
+        rawModels.push(...data.models);
+      }
+      pageToken = data.nextPageToken;
+      pageCount += 1;
+    } while (pageToken && pageCount < 5);
+
+    if (rawModels.length === 0) {
+      return { models: GEMINI_FALLBACK_MODELS, source: 'fallback' };
+    }
+
+    // Filtra todos os modelos disponíveis que suportam generateContent
+    const supportedSet = new Set<string>(
+      rawModels
+        .filter(
+          (m: any) =>
+            typeof m?.name === 'string' &&
+            Array.isArray(m.supportedGenerationMethods) &&
+            m.supportedGenerationMethods.includes('generateContent')
+        )
+        .map((m: any) => m.name.replace(/^models\//, ''))
+        .filter((name: string) => {
+          const id = name.toLowerCase();
+          return !id.includes('embedding') && !id.includes('aqa');
+        })
+    );
+
+    const supported = Array.from(supportedSet);
+    const matched = GEMINI_PRIORITY_MODELS.filter((p) => supportedSet.has(p));
+    const others = supported
+      .filter((s) => !matched.includes(s))
+      .sort((a, b) => a.localeCompare(b));
+
+    const allModels = [...matched, ...others];
+    if (allModels.length === 0) {
+      return { models: GEMINI_FALLBACK_MODELS, source: 'fallback' };
+    }
+
+    return { models: allModels, source: 'api' };
+  } catch (error: any) {
     console.warn('Erro ao chamar ModelService.ListModels:', error);
-    return fallback;
+    return {
+      models: GEMINI_FALLBACK_MODELS,
+      source: 'fallback',
+      error: error?.message || 'Erro de rede ao consultar modelos do Gemini.',
+    };
   }
+}
+
+/**
+ * Consulta o endpoint ModelService.ListModels da API do Google Gemini
+ * e retorna todos os modelos disponíveis que suportam o método generateContent.
+ */
+export async function listGeminiModelsFromApi(apiKey?: string): Promise<string[]> {
+  const result = await fetchGeminiModelsDetailed(apiKey);
+  return result.models;
 }
 

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
   Settings, 
   Key, 
@@ -18,6 +18,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { PROVIDERS_META, ProviderMeta } from '@/components/settings/provider-data';
+import { ModelCombobox } from '@/components/settings/model-combobox';
 import { AIProvider, AppConfig } from '@/lib/ai/schemas';
 
 export default function SettingsPage() {
@@ -29,8 +30,48 @@ export default function SettingsPage() {
   const [isTesting, setIsTesting] = useState(false);
   const [isFetchingModels, setIsFetchingModels] = useState(false);
   const [dynamicModels, setDynamicModels] = useState<Record<string, string[]>>({});
+  const [modelsStatus, setModelsStatus] = useState<
+    Record<string, { source: 'api' | 'fallback'; warning?: string }>
+  >({});
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+
+  const fetchLiveModels = useCallback(async (provider: AIProvider, apiKey: string) => {
+    if (!apiKey || !apiKey.trim()) return;
+    setIsFetchingModels(true);
+    try {
+      const res = await fetch('/api/config/models', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          provider,
+          apiKey,
+        }),
+      });
+      const data = await res.json();
+      if (data.success && Array.isArray(data.models) && data.models.length > 0) {
+        setDynamicModels((prev) => ({ ...prev, [provider]: data.models }));
+        setModelsStatus((prev) => ({
+          ...prev,
+          [provider]: {
+            source: data.source === 'api' ? 'api' : 'fallback',
+            warning: data.warning,
+          },
+        }));
+      }
+    } catch (err) {
+      console.error('Erro ao consultar ModelService.ListModels:', err);
+      setModelsStatus((prev) => ({
+        ...prev,
+        [provider]: {
+          source: 'fallback',
+          warning: 'Não foi possível consultar a lista de modelos agora.',
+        },
+      }));
+    } finally {
+      setIsFetchingModels(false);
+    }
+  }, []);
 
   // Carrega configurações locais ao montar
   useEffect(() => {
@@ -41,6 +82,10 @@ export default function SettingsPage() {
         if (data.success && data.config) {
           setConfig(data.config);
           setSelectedProvider(data.config.activeProvider || 'gemini');
+          const geminiKey = data.config.providers?.gemini?.apiKey;
+          if (geminiKey && geminiKey.trim()) {
+            fetchLiveModels('gemini', geminiKey);
+          }
         }
       } catch (err) {
         console.error('Erro ao carregar configurações:', err);
@@ -49,7 +94,7 @@ export default function SettingsPage() {
       }
     }
     fetchConfig();
-  }, []);
+  }, [fetchLiveModels]);
 
   const currentMeta: ProviderMeta = 
     PROVIDERS_META.find((p) => p.id === selectedProvider) || PROVIDERS_META[0];
@@ -109,25 +154,7 @@ export default function SettingsPage() {
 
   const handleFetchLiveModels = async () => {
     if (!currentProviderConfig.apiKey) return;
-    setIsFetchingModels(true);
-    try {
-      const res = await fetch('/api/config/models', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          provider: selectedProvider,
-          apiKey: currentProviderConfig.apiKey,
-        }),
-      });
-      const data = await res.json();
-      if (data.success && data.models?.length > 0) {
-        setDynamicModels((prev) => ({ ...prev, [selectedProvider]: data.models }));
-      }
-    } catch (err) {
-      console.error('Erro ao consultar ModelService.ListModels:', err);
-    } finally {
-      setIsFetchingModels(false);
-    }
+    await fetchLiveModels(selectedProvider, currentProviderConfig.apiKey);
   };
 
   const handleTestConnection = async () => {
@@ -323,56 +350,58 @@ export default function SettingsPage() {
 
             {/* Campo Modelo */}
             <div className="space-y-2">
-              <label className="text-sm font-semibold text-slate-900 flex items-center gap-2">
-                <Cpu className="h-4 w-4 text-slate-500" />
-                <span>Modelo a Utilizar</span>
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                  <Cpu className="h-4 w-4 text-slate-500" />
+                  <span>Modelo a Utilizar</span>
+                </label>
 
-              <input
-                type="text"
-                value={currentProviderConfig.model || ''}
-                onChange={(e) => handleFieldChange('model', e.target.value)}
-                placeholder={currentMeta.popularModels[0]}
-                className="w-full rounded-xl border border-slate-200 px-4 py-3 text-sm font-mono text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 transition-all"
-              />
+                {selectedProvider === 'gemini' && modelsStatus.gemini?.source === 'api' && (
+                  <span className="text-xs font-medium text-emerald-700">
+                    {(dynamicModels.gemini || []).length} modelos disponíveis na API
+                  </span>
+                )}
+              </div>
 
-              {/* Chips de Modelos Populares / Dinâmicos via ListModels */}
-              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs text-slate-500 font-medium">Sugestões (3 Modelos):</span>
-                  {(dynamicModels[selectedProvider] || currentMeta.popularModels).slice(0, 3).map((m) => (
-                    <button
-                      key={m}
-                      type="button"
-                      onClick={() => handleFieldChange('model', m)}
-                      className={`rounded-lg px-2.5 py-1 text-xs font-mono transition-all ${
-                        currentProviderConfig.model === m
-                          ? 'bg-blue-600 text-white font-bold shadow-sm'
-                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                      }`}
-                    >
-                      {m}
-                    </button>
-                  ))}
-                </div>
+              <div className="flex items-stretch gap-2">
+                <ModelCombobox
+                  value={currentProviderConfig.model || ''}
+                  onChange={(val) => handleFieldChange('model', val)}
+                  options={dynamicModels[selectedProvider] || currentMeta.popularModels}
+                  placeholder={currentMeta.popularModels[0]}
+                  isLoading={selectedProvider === 'gemini' && isFetchingModels}
+                />
 
                 {selectedProvider === 'gemini' && (
                   <button
                     type="button"
                     onClick={handleFetchLiveModels}
                     disabled={isFetchingModels || !currentProviderConfig.apiKey}
-                    className="text-xs font-semibold text-blue-600 hover:text-blue-800 flex items-center gap-1.5 transition-colors disabled:opacity-40"
-                    title="Chama ModelService.ListModels para consultar os métodos suportados de cada modelo"
+                    className="flex shrink-0 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 active:scale-95 transition-all disabled:opacity-40 disabled:hover:border-slate-200 disabled:hover:bg-slate-50 disabled:hover:text-slate-700"
+                    title="Atualizar lista de modelos disponíveis via ModelService.ListModels"
+                    aria-label="Atualizar lista de modelos Gemini"
                   >
                     {isFetchingModels ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+                      <Loader2 className="h-4 w-4 animate-spin text-blue-600" />
                     ) : (
-                      <RefreshCw className="h-3.5 w-3.5" />
+                      <RefreshCw className="h-4 w-4" />
                     )}
-                    <span>Consultar ListModels</span>
+                    <span className="hidden sm:inline">Atualizar</span>
                   </button>
                 )}
               </div>
+
+              {selectedProvider === 'gemini' && modelsStatus.gemini?.warning && (
+                <p className="text-xs text-amber-700">
+                  Não foi possível listar todos os modelos da API ({modelsStatus.gemini.warning}). Exibindo sugestões padrão.
+                </p>
+              )}
+
+              {selectedProvider === 'gemini' && !currentProviderConfig.apiKey && (
+                <p className="text-xs text-slate-500">
+                  Informe sua chave de API do Gemini e clique em <strong>Atualizar</strong> para carregar todos os modelos disponíveis na sua conta.
+                </p>
+              )}
             </div>
 
             {/* Campo Base URL (se suportado) */}
