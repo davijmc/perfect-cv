@@ -36,6 +36,17 @@ Acesse **`http://localhost:3000`** no seu navegador.
 
 ---
 
+## 🛡️ Segurança local
+
+* **Bind restrito a loopback**: os scripts `npm run dev` e `npm run start` iniciam o Next.js preso em `127.0.0.1` (`-H 127.0.0.1`), evitando exposição acidental na rede local.
+* **Proteção nas rotas `/api/*`**: o proxy (`proxy.ts`) valida todas as requisições de API contra DNS rebinding e CSRF:
+  * **Host**: aceita apenas `localhost`, `127.0.0.1` e `[::1]` (bloqueando acesso por IP de rede ou domínios externos com `403`).
+  * **Origin / Sec-Fetch-Site**: em métodos que alteram dados (`POST`, `PUT`, `PATCH`, `DELETE`), exige que `Origin` pertença à lista permitida e coincida com o `Host` (incluindo porta), e bloqueia `Sec-Fetch-Site: cross-site` com `403`.
+  * **Content-Type**: exige `application/json` em `POST`/`PUT`/`PATCH` (retornando `415` caso contrário), exceto nas rotas de upload (`/api/profile/upload` e `/api/profile/photo`), que aceitam `multipart/form-data`.
+* **Docker ou proxy reverso (`PERFECT_CV_ALLOWED_HOSTS`)**: caso precise expor o app em container ou atrás de um proxy reverso, ajuste o bind passando `-H` (ex.: `npx next start -H 0.0.0.0`) e libere os hosts extras na variável de ambiente `PERFECT_CV_ALLOWED_HOSTS` (lista separada por vírgula, ex.: `PERFECT_CV_ALLOWED_HOSTS=cv.local,192.168.1.50`).
+
+---
+
 ## 📚 Documentação Adicional
 
 * [Arquitetura Técnica Detalhada](docs/architecture.md)
