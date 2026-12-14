@@ -29,8 +29,8 @@ function getProfileFile(): string {
  * Garante que os diretórios locais de dados existam
  */
 export async function ensureDataDirs(): Promise<void> {
-  await fs.mkdir(getDataDir(), { recursive: true });
-  await fs.mkdir(getResumesDir(), { recursive: true });
+  await fs.mkdir(getDataDir(), { recursive: true, mode: 0o700 });
+  await fs.mkdir(getResumesDir(), { recursive: true, mode: 0o700 });
 }
 
 /**
@@ -56,7 +56,16 @@ export async function loadConfig(): Promise<AppConfig> {
 export async function saveConfig(config: AppConfig): Promise<void> {
   await ensureDataDirs();
   const valid = AppConfigSchema.parse(config);
-  await fs.writeFile(getConfigFile(), JSON.stringify(valid, null, 2), 'utf-8');
+  const configFile = getConfigFile();
+  await fs.writeFile(configFile, JSON.stringify(valid, null, 2), {
+    encoding: 'utf-8',
+    mode: 0o600,
+  });
+  try {
+    await fs.chmod(configFile, 0o600);
+  } catch {
+    // Em ambientes onde chmod não é suportado (ex.: Windows), ignorar sem falhar
+  }
 }
 
 /**
