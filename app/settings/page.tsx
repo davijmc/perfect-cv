@@ -1,28 +1,54 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { 
-  Settings, 
-  Key, 
-  Cpu, 
-  ExternalLink, 
-  CheckCircle, 
-  AlertCircle, 
-  Loader2, 
-  Save, 
-  Eye, 
-  EyeOff, 
+import {
+  Settings,
+  Key,
+  Cpu,
+  ExternalLink,
+  CheckCircle,
+  AlertCircle,
+  Loader2,
+  Save,
+  Eye,
+  EyeOff,
   ShieldCheck,
-  Zap, 
+  Zap,
   Globe,
-  RefreshCw
+  RefreshCw,
 } from 'lucide-react';
 import { PROVIDERS_META, ProviderMeta } from '@/components/settings/provider-data';
 import { ModelCombobox } from '@/components/settings/model-combobox';
-import { AIProvider, AppConfig } from '@/lib/ai/schemas';
+import { AIProvider } from '@/lib/ai/schemas';
+import {
+  ConfigUpdatePayload,
+  ProviderConfigUpdate,
+  PublicAppConfig,
+  PublicProviderConfig,
+} from '@/lib/ai/config-public';
+
+interface ConfigApiResponse {
+  success: boolean;
+  message?: string;
+  config?: PublicAppConfig;
+}
+
+interface ModelsApiResponse {
+  success: boolean;
+  models?: string[];
+  source?: 'api' | 'fallback';
+  warning?: string;
+  message?: string;
+}
+
+interface TestConnectionResponse {
+  success: boolean;
+  message: string;
+}
 
 export default function SettingsPage() {
-  const [config, setConfig] = useState<AppConfig | null>(null);
+  const [config, setConfig] = useState<PublicAppConfig | null>(null);
+  const [apiKeyDrafts, setApiKeyDrafts] = useState<Partial<Record<AIProvider, string>>>({});
   const [selectedProvider, setSelectedProvider] = useState<AIProvider>('gemini');
   const [showKey, setShowKey] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
@@ -33,24 +59,24 @@ export default function SettingsPage() {
   const [modelsStatus, setModelsStatus] = useState<
     Record<string, { source: 'api' | 'fallback'; warning?: string }>
   >({});
-  const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [testResult, setTestResult] = useState<TestConnectionResponse | null>(null);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
 
-  const fetchLiveModels = useCallback(async (provider: AIProvider, apiKey: string) => {
-    if (!apiKey || !apiKey.trim()) return;
+  const fetchLiveModels = useCallback(async (provider: AIProvider, apiKey = '') => {
     setIsFetchingModels(true);
     try {
+      const trimmedKey = apiKey.trim();
       const res = await fetch('/api/config/models', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           provider,
-          apiKey,
+          apiKey: trimmedKey,
         }),
       });
-      const data = await res.json();
+      const data: ModelsApiResponse = await res.json();
       if (data.success && Array.isArray(data.models) && data.models.length > 0) {
-        setDynamicModels((prev) => ({ ...prev, [provider]: data.models }));
+        setDynamicModels((prev) => ({ ...prev, [provider]: data.models || [] }));
         setModelsStatus((prev) => ({
           ...prev,
           [provider]: {
@@ -59,7 +85,7 @@ export default function SettingsPage() {
           },
         }));
       }
-    } catch (err) {
+    } catch (err: unknown) {
       console.error('Erro ao consultar ModelService.ListModels:', err);
       setModelsStatus((prev) => ({
         ...prev,
@@ -78,16 +104,15 @@ export default function SettingsPage() {
     async function fetchConfig() {
       try {
         const res = await fetch('/api/config');
-        const data = await res.json();
+        const data: ConfigApiResponse = await res.json();
         if (data.success && data.config) {
           setConfig(data.config);
           setSelectedProvider(data.config.activeProvider || 'gemini');
-          const geminiKey = data.config.providers?.gemini?.apiKey;
-          if (geminiKey && geminiKey.trim()) {
-            fetchLiveModels('gemini', geminiKey);
+          if (data.config.providers?.gemini?.hasApiKey) {
+            fetchLiveModels('gemini');
           }
         }
-      } catch (err) {
+      } catch (err: unknown) {
         console.error('Erro ao carregar configurações:', err);
       } finally {
         setIsLoading(false);
@@ -96,16 +121,20 @@ export default function SettingsPage() {
     fetchConfig();
   }, [fetchLiveModels]);
 
-  const currentMeta: ProviderMeta = 
+  const currentMeta: ProviderMeta =
     PROVIDERS_META.find((p) => p.id === selectedProvider) || PROVIDERS_META[0];
 
-  const currentProviderConfig = config?.providers?.[selectedProvider] || {
-    apiKey: '',
+  const currentProviderConfig: PublicProviderConfig = config?.providers?.[selectedProvider] || {
     model: currentMeta.popularModels[0] || '',
     baseUrl: currentMeta.defaultBaseUrl || '',
+    hasApiKey: false,
+    maskedKey: '',
   };
 
-  const handleFieldChange = (field: 'apiKey' | 'model' | 'baseUrl', value: string) => {
+  const typedApiKey = apiKeyDrafts[selectedProvider] || '';
+  const canFetchGeminiModels = Boolean(typedApiKey.trim() || currentProviderConfig.hasApiKey);
+
+  const handleFieldChange = (field: 'model' | 'baseUrl', value: string) => {
     if (!config) return;
     setConfig({
       ...config,
@@ -117,6 +146,14 @@ export default function SettingsPage() {
         },
       },
     });
+    setTestResult(null);
+  };
+
+  const handleApiKeyChange = (value: string) => {
+    setApiKeyDrafts((prev) => ({
+      ...prev,
+      [selectedProvider]: value,
+    }));
     setTestResult(null);
   };
 
@@ -133,28 +170,106 @@ export default function SettingsPage() {
     setIsSaving(true);
     setSaveMessage(null);
     try {
+      const providersPayload: Partial<Record<AIProvider, ProviderConfigUpdate>> = {};
+      for (const meta of PROVIDERS_META) {
+        const providerId = meta.id;
+        const providerCfg = config.providers[providerId];
+        const draftKey = (apiKeyDrafts[providerId] || '').trim();
+        const update: ProviderConfigUpdate = {
+          model: providerCfg?.model ?? '',
+          baseUrl: providerCfg?.baseUrl ?? '',
+        };
+        if (draftKey.length > 0) {
+          update.apiKey = draftKey;
+        }
+        providersPayload[providerId] = update;
+      }
+
+      const payload: ConfigUpdatePayload = {
+        activeProvider: config.activeProvider,
+        providers: providersPayload,
+      };
+
       const res = await fetch('/api/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(config),
+        body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data: ConfigApiResponse = await res.json();
       if (data.success) {
+        if (data.config) {
+          setConfig(data.config);
+        }
+        setApiKeyDrafts({});
         setSaveMessage('Configurações salvas localmente com sucesso!');
         setTimeout(() => setSaveMessage(null), 4000);
       } else {
         alert(data.message || 'Erro ao salvar.');
       }
-    } catch (err: any) {
-      alert('Falha na comunicação: ' + err.message);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Erro desconhecido';
+      alert('Falha na comunicação: ' + message);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleRemoveSavedKey = async () => {
+    if (!config || !currentProviderConfig.hasApiKey) return;
+    setIsSaving(true);
+    setSaveMessage(null);
+    try {
+      const payload: ConfigUpdatePayload = {
+        providers: {
+          [selectedProvider]: {
+            clearApiKey: true,
+          },
+        },
+      };
+
+      const res = await fetch('/api/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data: ConfigApiResponse = await res.json();
+      if (data.success) {
+        if (data.config) {
+          setConfig(data.config);
+        }
+        setApiKeyDrafts((prev) => ({
+          ...prev,
+          [selectedProvider]: '',
+        }));
+        setTestResult(null);
+        if (selectedProvider === 'gemini') {
+          setDynamicModels((prev) => {
+            const next = { ...prev };
+            delete next.gemini;
+            return next;
+          });
+          setModelsStatus((prev) => {
+            const next = { ...prev };
+            delete next.gemini;
+            return next;
+          });
+        }
+        setSaveMessage('Chave de API removida com sucesso!');
+        setTimeout(() => setSaveMessage(null), 4000);
+      } else {
+        alert(data.message || 'Erro ao remover chave.');
+      }
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Erro desconhecido';
+      alert('Falha na comunicação: ' + message);
     } finally {
       setIsSaving(false);
     }
   };
 
   const handleFetchLiveModels = async () => {
-    if (!currentProviderConfig.apiKey) return;
-    await fetchLiveModels(selectedProvider, currentProviderConfig.apiKey);
+    if (!canFetchGeminiModels) return;
+    await fetchLiveModels(selectedProvider, typedApiKey);
   };
 
   const handleTestConnection = async () => {
@@ -166,20 +281,21 @@ export default function SettingsPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           provider: selectedProvider,
-          apiKey: currentProviderConfig.apiKey,
+          apiKey: typedApiKey.trim(),
           model: currentProviderConfig.model || currentMeta.popularModels[0],
           baseUrl: currentProviderConfig.baseUrl,
         }),
       });
-      const data = await res.json();
+      const data: TestConnectionResponse = await res.json();
       setTestResult(data);
       if (data.success && selectedProvider === 'gemini') {
         handleFetchLiveModels();
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Erro desconhecido';
       setTestResult({
         success: false,
-        message: 'Erro ao conectar: ' + err.message,
+        message: 'Erro ao conectar: ' + message,
       });
     } finally {
       setIsTesting(false);
@@ -206,7 +322,11 @@ export default function SettingsPage() {
             <span>Configurações de IA</span>
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Gerencie seus provedores de LLM e chaves de API. Tudo fica salvo localmente em <code className="bg-slate-100 text-slate-800 px-1.5 py-0.5 rounded font-mono text-xs">data/config.json</code>.
+            Gerencie seus provedores de LLM e chaves de API. Tudo fica salvo localmente em{' '}
+            <code className="bg-slate-100 text-slate-800 px-1.5 py-0.5 rounded font-mono text-xs">
+              data/config.json
+            </code>
+            .
           </p>
         </div>
 
@@ -246,6 +366,7 @@ export default function SettingsPage() {
                   key={provider.id}
                   onClick={() => {
                     setSelectedProvider(provider.id);
+                    setShowKey(false);
                     setTestResult(null);
                   }}
                   className={`w-full flex items-center justify-between p-4 rounded-2xl border text-left transition-all ${
@@ -264,7 +385,9 @@ export default function SettingsPage() {
                       )}
                     </div>
                     {provider.badge && (
-                      <span className={`inline-block text-[11px] font-medium px-2 py-0.5 rounded-full border ${provider.badgeColor}`}>
+                      <span
+                        className={`inline-block text-[11px] font-medium px-2 py-0.5 rounded-full border ${provider.badgeColor}`}
+                      >
                         {provider.badge}
                       </span>
                     )}
@@ -277,7 +400,8 @@ export default function SettingsPage() {
           <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600 flex items-start gap-2.5">
             <ShieldCheck className="h-5 w-5 text-emerald-600 shrink-0 mt-0.5" />
             <span>
-              Suas chaves são salvas apenas no seu computador e estão protegidas contra commits pelo <strong>.gitignore</strong>.
+              Suas chaves são salvas apenas no seu computador e estão protegidas contra commits pelo{' '}
+              <strong>.gitignore</strong>.
             </span>
           </div>
         </div>
@@ -332,9 +456,13 @@ export default function SettingsPage() {
                 <div className="relative">
                   <input
                     type={showKey ? 'text' : 'password'}
-                    value={currentProviderConfig.apiKey || ''}
-                    onChange={(e) => handleFieldChange('apiKey', e.target.value)}
-                    placeholder={`Cole sua chave aqui (ex: ${currentMeta.id === 'gemini' ? 'AIzaSy...' : 'sk-...'})`}
+                    value={typedApiKey}
+                    onChange={(e) => handleApiKeyChange(e.target.value)}
+                    placeholder={
+                      currentProviderConfig.hasApiKey
+                        ? currentProviderConfig.maskedKey
+                        : `Cole sua chave aqui (ex: ${currentMeta.id === 'gemini' ? 'AIzaSy...' : 'sk-...'})`
+                    }
                     className="w-full rounded-xl border border-slate-200 px-4 py-3 pr-12 text-sm font-mono text-slate-900 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-100 transition-all"
                   />
                   <button
@@ -345,6 +473,23 @@ export default function SettingsPage() {
                     {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                   </button>
                 </div>
+
+                {currentProviderConfig.hasApiKey && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                    <span>
+                      Chave salva ({currentProviderConfig.maskedKey}) — deixe em branco para manter a
+                      chave salva.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleRemoveSavedKey}
+                      disabled={isSaving}
+                      className="shrink-0 font-medium text-rose-600 hover:text-rose-700 hover:underline disabled:opacity-50"
+                    >
+                      Remover chave salva
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -376,7 +521,7 @@ export default function SettingsPage() {
                   <button
                     type="button"
                     onClick={handleFetchLiveModels}
-                    disabled={isFetchingModels || !currentProviderConfig.apiKey}
+                    disabled={isFetchingModels || !canFetchGeminiModels}
                     className="flex shrink-0 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 text-xs font-semibold text-slate-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 active:scale-95 transition-all disabled:opacity-40 disabled:hover:border-slate-200 disabled:hover:bg-slate-50 disabled:hover:text-slate-700"
                     title="Atualizar lista de modelos disponíveis via ModelService.ListModels"
                     aria-label="Atualizar lista de modelos Gemini"
@@ -393,13 +538,15 @@ export default function SettingsPage() {
 
               {selectedProvider === 'gemini' && modelsStatus.gemini?.warning && (
                 <p className="text-xs text-amber-700">
-                  Não foi possível listar todos os modelos da API ({modelsStatus.gemini.warning}). Exibindo sugestões padrão.
+                  Não foi possível listar todos os modelos da API ({modelsStatus.gemini.warning}).
+                  Exibindo sugestões padrão.
                 </p>
               )}
 
-              {selectedProvider === 'gemini' && !currentProviderConfig.apiKey && (
+              {selectedProvider === 'gemini' && !canFetchGeminiModels && (
                 <p className="text-xs text-slate-500">
-                  Informe sua chave de API do Gemini e clique em <strong>Atualizar</strong> para carregar todos os modelos disponíveis na sua conta.
+                  Informe sua chave de API do Gemini e clique em <strong>Atualizar</strong> para
+                  carregar todos os modelos disponíveis na sua conta.
                 </p>
               )}
             </div>
@@ -489,7 +636,11 @@ export default function SettingsPage() {
                   disabled={isSaving}
                   className="flex items-center gap-2 rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white shadow-md hover:bg-blue-700 active:scale-95 transition-all disabled:opacity-50"
                 >
-                  {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
+                  {isSaving ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Save className="h-4 w-4" />
+                  )}
                   <span>Salvar</span>
                 </button>
               </div>

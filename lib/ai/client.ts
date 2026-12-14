@@ -210,14 +210,17 @@ export async function fetchGeminiModelsDetailed(apiKey?: string): Promise<Gemini
     do {
       const params = new URLSearchParams({
         pageSize: '100',
-        key: trimmedKey,
       });
       if (pageToken) {
         params.set('pageToken', pageToken);
       }
 
       const url = `https://generativelanguage.googleapis.com/v1beta/models?${params.toString()}`;
-      const res = await fetch(url);
+      const res = await fetch(url, {
+        headers: {
+          'x-goog-api-key': trimmedKey,
+        },
+      });
       if (!res.ok) {
         let errorMsg = `HTTP ${res.status}`;
         try {
