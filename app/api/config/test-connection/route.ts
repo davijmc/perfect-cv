@@ -3,6 +3,7 @@ import { ZodError } from 'zod';
 import { testProviderConnection } from '@/lib/ai/client';
 import { AIProviderEnum } from '@/lib/ai/schemas';
 import { loadConfig } from '@/lib/storage/fs-storage';
+import { resolveEffectiveBaseUrl, validateBaseUrl } from '@/lib/ai/base-url';
 
 export async function POST(request: Request) {
   try {
@@ -14,19 +15,47 @@ export async function POST(request: Request) {
 
     const validProvider = AIProviderEnum.parse(payload.provider);
     const model = typeof payload.model === 'string' ? payload.model : undefined;
-    const baseUrl = typeof payload.baseUrl === 'string' ? payload.baseUrl : undefined;
+
+    if (
+      payload.baseUrl !== undefined &&
+      payload.baseUrl !== null &&
+      typeof payload.baseUrl !== 'string'
+    ) {
+      return NextResponse.json(
+        { success: false, message: 'URL base inválida.' },
+        { status: 400 }
+      );
+    }
+
+    const rawBaseUrl = typeof payload.baseUrl === 'string' ? payload.baseUrl : undefined;
+    const baseUrlValidation = validateBaseUrl(rawBaseUrl);
+    if (!baseUrlValidation.ok) {
+      return NextResponse.json(
+        { success: false, message: baseUrlValidation.message },
+        { status: 400 }
+      );
+    }
+
+    const normalizedBaseUrl = baseUrlValidation.value;
+    const forwardedBaseUrl = rawBaseUrl === undefined ? undefined : normalizedBaseUrl;
 
     let effectiveApiKey = typeof payload.apiKey === 'string' ? payload.apiKey.trim() : '';
     if (!effectiveApiKey) {
       const savedConfig = await loadConfig();
-      effectiveApiKey = savedConfig.providers[validProvider]?.apiKey || '';
+      const savedProvider = savedConfig.providers[validProvider];
+      const sentEffectiveUrl = resolveEffectiveBaseUrl(validProvider, normalizedBaseUrl);
+      const savedEffectiveUrl = resolveEffectiveBaseUrl(validProvider, savedProvider?.baseUrl);
+
+      if (sentEffectiveUrl === savedEffectiveUrl) {
+        effectiveApiKey = savedProvider?.apiKey || '';
+      }
     }
 
     const result = await testProviderConnection(
       validProvider,
       effectiveApiKey,
       model,
-      baseUrl
+      forwardedBaseUrl
     );
 
     return NextResponse.json(result, { status: result.success ? 200 : 400 });

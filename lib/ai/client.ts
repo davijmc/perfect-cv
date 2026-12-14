@@ -3,6 +3,9 @@ import { createOpenAI } from '@ai-sdk/openai';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import { generateText, LanguageModel } from 'ai';
 import { AIProvider, AppConfig } from '@/lib/ai/schemas';
+import { DEFAULT_BASE_URLS, validateBaseUrl } from '@/lib/ai/base-url';
+
+export { DEFAULT_BASE_URLS };
 
 /**
  * Modelos padrão recomendados por provedor
@@ -14,15 +17,6 @@ export const DEFAULT_MODELS: Record<AIProvider, string> = {
   groq: 'llama-3.3-70b-versatile',
   ollama: 'llama3.2',
   omniRoute: 'anthropic/claude-3.5-sonnet',
-};
-
-/**
- * URLs base padrão para provedores compatíveis com OpenAI
- */
-export const DEFAULT_BASE_URLS: Partial<Record<AIProvider, string>> = {
-  groq: 'https://api.groq.com/openai/v1',
-  ollama: 'http://localhost:11434/v1',
-  omniRoute: 'https://openrouter.ai/api/v1',
 };
 
 /**
@@ -41,6 +35,11 @@ export function resolveModelId(provider: AIProvider, model?: string): string {
 export function getAIModelInstance(config: AppConfig): any {
   const provider = config.activeProvider;
   const providerCfg = config.providers[provider] || { apiKey: '', model: '', baseUrl: '' };
+  const baseUrlValidation = validateBaseUrl(providerCfg.baseUrl);
+  if (!baseUrlValidation.ok) {
+    throw new Error(baseUrlValidation.message);
+  }
+  const normalizedBaseUrl = baseUrlValidation.value;
   const modelId = resolveModelId(provider, providerCfg.model);
 
   switch (provider) {
@@ -54,7 +53,7 @@ export function getAIModelInstance(config: AppConfig): any {
       const apiKey = providerCfg.apiKey || process.env.OPENAI_API_KEY || '';
       const openai = createOpenAI({
         apiKey,
-        baseURL: providerCfg.baseUrl || undefined,
+        baseURL: normalizedBaseUrl || undefined,
       });
       return openai(modelId);
     }
@@ -68,7 +67,7 @@ export function getAIModelInstance(config: AppConfig): any {
     case 'groq': {
       const apiKey = providerCfg.apiKey || process.env.GROQ_API_KEY || '';
       const groq = createOpenAI({
-        baseURL: providerCfg.baseUrl || DEFAULT_BASE_URLS.groq,
+        baseURL: normalizedBaseUrl || DEFAULT_BASE_URLS.groq,
         apiKey,
       });
       return groq(modelId);
@@ -77,7 +76,7 @@ export function getAIModelInstance(config: AppConfig): any {
     case 'ollama': {
       // Ollama local não requer chave de API obrigatória
       const ollama = createOpenAI({
-        baseURL: providerCfg.baseUrl || DEFAULT_BASE_URLS.ollama,
+        baseURL: normalizedBaseUrl || DEFAULT_BASE_URLS.ollama,
         apiKey: providerCfg.apiKey || 'ollama',
       });
       return ollama(modelId);
@@ -86,7 +85,7 @@ export function getAIModelInstance(config: AppConfig): any {
     case 'omniRoute': {
       const apiKey = providerCfg.apiKey || process.env.OPENROUTER_API_KEY || '';
       const omni = createOpenAI({
-        baseURL: providerCfg.baseUrl || DEFAULT_BASE_URLS.omniRoute,
+        baseURL: normalizedBaseUrl || DEFAULT_BASE_URLS.omniRoute,
         apiKey,
       });
       return omni(modelId);
@@ -108,6 +107,12 @@ export async function testProviderConnection(
   model?: string,
   baseUrl?: string
 ): Promise<{ success: boolean; message: string }> {
+  const baseUrlValidation = validateBaseUrl(baseUrl);
+  if (!baseUrlValidation.ok) {
+    throw new Error(baseUrlValidation.message);
+  }
+  const normalizedBaseUrl = baseUrlValidation.value;
+
   try {
     const modelId = resolveModelId(provider, model);
     let modelInstance: any;
@@ -118,7 +123,7 @@ export async function testProviderConnection(
       modelInstance = google(modelId);
     } else if (provider === 'openai') {
       if (!apiKey) throw new Error('Chave de API da OpenAI não informada.');
-      const openai = createOpenAI({ apiKey, baseURL: baseUrl || undefined });
+      const openai = createOpenAI({ apiKey, baseURL: normalizedBaseUrl || undefined });
       modelInstance = openai(modelId);
     } else if (provider === 'anthropic') {
       if (!apiKey) throw new Error('Chave de API da Anthropic não informada.');
@@ -126,18 +131,18 @@ export async function testProviderConnection(
       modelInstance = anthropic(modelId);
     } else if (provider === 'groq') {
       if (!apiKey) throw new Error('Chave de API do Groq não informada.');
-      const groq = createOpenAI({ baseURL: baseUrl || DEFAULT_BASE_URLS.groq, apiKey });
+      const groq = createOpenAI({ baseURL: normalizedBaseUrl || DEFAULT_BASE_URLS.groq, apiKey });
       modelInstance = groq(modelId);
     } else if (provider === 'ollama') {
       const ollama = createOpenAI({
-        baseURL: baseUrl || DEFAULT_BASE_URLS.ollama,
+        baseURL: normalizedBaseUrl || DEFAULT_BASE_URLS.ollama,
         apiKey: apiKey || 'ollama',
       });
       modelInstance = ollama(modelId);
     } else if (provider === 'omniRoute') {
       if (!apiKey) throw new Error('Chave de API do OmniRoute / OpenRouter não informada.');
       const omni = createOpenAI({
-        baseURL: baseUrl || DEFAULT_BASE_URLS.omniRoute,
+        baseURL: normalizedBaseUrl || DEFAULT_BASE_URLS.omniRoute,
         apiKey,
       });
       modelInstance = omni(modelId);

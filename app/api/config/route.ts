@@ -1,8 +1,13 @@
 import { NextResponse } from 'next/server';
 import { ZodError } from 'zod';
 import { loadConfig, saveConfig } from '@/lib/storage/fs-storage';
-import { AppConfigSchema } from '@/lib/ai/schemas';
-import { mergeConfigUpdate, toPublicConfig } from '@/lib/ai/config-public';
+import { AIProviderEnum, AppConfigSchema } from '@/lib/ai/schemas';
+import { maskApiKey, mergeConfigUpdate, toPublicConfig } from '@/lib/ai/config-public';
+import {
+  BASE_URL_REENTER_KEY_MESSAGE,
+  resolveEffectiveBaseUrl,
+  validateBaseUrl,
+} from '@/lib/ai/base-url';
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -51,6 +56,53 @@ export async function POST(request: Request) {
     const currentConfig = await loadConfig();
     const merged = mergeConfigUpdate(currentConfig, body);
     const valid = AppConfigSchema.parse(merged);
+
+    const rawProviders = isPlainObject(body.providers) ? body.providers : undefined;
+    for (const provider of AIProviderEnum.options) {
+      const existingProvider = currentConfig.providers[provider];
+      const nextProvider = valid.providers[provider];
+      const hasPatch =
+        rawProviders !== undefined &&
+        Object.prototype.hasOwnProperty.call(rawProviders, provider);
+      const rawPatch =
+        hasPatch && isPlainObject(rawProviders[provider]) ? rawProviders[provider] : undefined;
+
+      const baseUrlWasSent = rawPatch !== undefined && rawPatch.baseUrl !== undefined;
+      const baseUrlRawChanged = nextProvider.baseUrl !== existingProvider.baseUrl;
+
+      if (baseUrlWasSent || baseUrlRawChanged) {
+        const validation = validateBaseUrl(nextProvider.baseUrl);
+        if (!validation.ok) {
+          return NextResponse.json(
+            { success: false, message: validation.message },
+            { status: 400 }
+          );
+        }
+        nextProvider.baseUrl = validation.value;
+      }
+
+      const previousEffectiveUrl = resolveEffectiveBaseUrl(provider, existingProvider.baseUrl);
+      const nextEffectiveUrl = resolveEffectiveBaseUrl(provider, nextProvider.baseUrl);
+      const baseUrlChanged = nextEffectiveUrl !== previousEffectiveUrl;
+
+      if (baseUrlChanged && existingProvider.apiKey.trim().length > 0) {
+        const isClearingApiKey = rawPatch?.clearApiKey === true;
+        const currentMasked = maskApiKey(existingProvider.apiKey);
+        const trimmedPatchKey =
+          typeof rawPatch?.apiKey === 'string' ? rawPatch.apiKey.trim() : '';
+        const hasTypedApiKey =
+          trimmedPatchKey.length > 0 &&
+          !(currentMasked.length > 0 && trimmedPatchKey === currentMasked);
+
+        if (!isClearingApiKey && !hasTypedApiKey) {
+          return NextResponse.json(
+            { success: false, message: BASE_URL_REENTER_KEY_MESSAGE },
+            { status: 400 }
+          );
+        }
+      }
+    }
+
     await saveConfig(valid);
 
     return NextResponse.json({
