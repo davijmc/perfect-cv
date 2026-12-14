@@ -20,6 +20,7 @@ import { TEMPLATE_CATALOG, TemplateDensity } from './templates';
 import { buildResumeMarkdown } from './templates/template-helpers';
 import { UnverifiedClaimsBanner } from './unverified-claims-banner';
 import { AtsChecklistPanel } from './ats-checklist-panel';
+import { saveResumeRequest } from '@/lib/resumes/save-client';
 
 interface ResumeCanvasProps {
   initialResume: GeneratedResume;
@@ -34,6 +35,7 @@ export function ResumeCanvas({ initialResume, onBack }: ResumeCanvasProps) {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [copiedMd, setCopiedMd] = useState(false);
   const [saveBanner, setSaveBanner] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const pageContainerRef = useRef<HTMLDivElement>(null);
   const [pageHeight, setPageHeight] = useState<number>(0);
@@ -66,14 +68,11 @@ export function ResumeCanvas({ initialResume, onBack }: ResumeCanvasProps) {
   const TemplateRenderer = currentTemplate.component;
 
   const persistResumeInBackground = async (updated: GeneratedResume) => {
-    try {
-      await fetch(`/api/resumes/${updated.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(updated),
-      });
-    } catch {
-      // Falha silenciosa em background
+    const result = await saveResumeRequest(updated);
+    if (!result.ok) {
+      setSaveError(`Erro ao salvar alterações automaticamente: ${result.message}`);
+    } else {
+      setSaveError(null);
     }
   };
 
@@ -125,19 +124,15 @@ export function ResumeCanvas({ initialResume, onBack }: ResumeCanvasProps) {
   const handleSave = async () => {
     setIsSaving(true);
     setSaveBanner(null);
+    setSaveError(null);
     try {
-      const res = await fetch(`/api/resumes/${resume.id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(resume),
-      });
-      const data = await res.json();
-      if (data.success) {
+      const result = await saveResumeRequest(resume);
+      if (result.ok) {
         setSaveBanner('Currículo e edições salvos com sucesso!');
         setTimeout(() => setSaveBanner(null), 4000);
+      } else {
+        setSaveError(result.message);
       }
-    } catch (err: any) {
-      alert('Erro ao salvar alterações: ' + err.message);
     } finally {
       setIsSaving(false);
     }
@@ -442,6 +437,25 @@ export function ResumeCanvas({ initialResume, onBack }: ResumeCanvasProps) {
         <div className="no-print flex items-center gap-2 rounded-2xl bg-emerald-50 border border-emerald-200 p-3 text-xs font-semibold text-emerald-800 animate-fadeIn">
           <Check className="h-4 w-4 text-emerald-600" />
           <span>{saveBanner}</span>
+        </div>
+      )}
+
+      {saveError && (
+        <div
+          role="alert"
+          className="no-print flex items-center justify-between gap-2 rounded-2xl bg-rose-50 border border-rose-200 p-3 text-xs font-semibold text-rose-800 animate-fadeIn"
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="h-4 w-4 text-rose-600 shrink-0" />
+            <span>{saveError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSaveError(null)}
+            className="rounded-lg px-2 py-0.5 text-[11px] font-bold text-rose-700 hover:bg-rose-100 transition-colors cursor-pointer"
+          >
+            Fechar
+          </button>
         </div>
       )}
 
